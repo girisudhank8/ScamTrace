@@ -326,7 +326,7 @@ readme = """# ScamTrace Synthetic Dataset
 - **High velocity**: M001 receives 12 transactions in 24h
 - **Rapid withdrawal**: M002 withdraws 94% within 6h
 """
-with open(os.path.join(DATA_DIR, 'README_DATA.md'), 'w') as f:
+with open(os.path.join(DATA_DIR, 'README_DATA.md'), 'w', encoding='utf-8') as f:
     f.write(readme)
 
 print("\n✅ Synthetic dataset generated successfully!")

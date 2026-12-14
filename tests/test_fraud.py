@@ -161,3 +161,24 @@ def test_custom_weights(detector, features):
     scores = detector.compute_risk_scores(features, weights=custom)
     assert not scores.empty
     assert scores['risk_score'].between(0, 100).all()
+
+
+def test_get_feature_attribution(detector, features, risk_scores):
+    m001_attr = detector.get_feature_attribution('M001', risk_scores)
+    assert isinstance(m001_attr, dict)
+    assert 'Velocity' in m001_attr
+    assert 'IO Ratio' in m001_attr
+    assert 'Rapid Withdrawal' in m001_attr
+    assert 'Counterparties' in m001_attr
+    assert m001_attr['Velocity'] > 0
+    assert m001_attr['Rapid Withdrawal'] > 0
+
+
+def test_compute_shap_attribution(detector, features):
+    shap_res = detector.compute_shap_attribution(features, 'M001')
+    assert shap_res is not None
+    assert shap_res['account_id'] == 'M001'
+    assert 'base_value' in shap_res
+    assert 'shap_values' in shap_res
+    assert len(shap_res['shap_values']) >= 5
+

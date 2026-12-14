@@ -280,3 +280,85 @@ class FraudDetector:
         if risk_scores_df.empty:
             return pd.DataFrame()
         return risk_scores_df[risk_scores_df['risk_score'] >= threshold].copy()
+
+    def get_feature_attribution(self, account_id: str,
+                                risk_scores_df: pd.DataFrame = None) -> Dict[str, float]:
+        """
+        Returns explainable heuristic score contributions for an account.
+        Maps each contributing factor to its positive score addition (e.g. Velocity: 25.0, Withdrawal: 20.0).
+        """
+        if risk_scores_df is None:
+            risk_scores_df = self.risk_scores_df
+        if risk_scores_df is None or risk_scores_df.empty:
+            return {
+                'Velocity': 0.0, 'IO Ratio': 0.0, 'Rapid Withdrawal': 0.0,
+                'Counterparties': 0.0, 'Holding Time': 0.0, 'Large Tx': 0.0
+            }
+        row = risk_scores_df[risk_scores_df['account_id'] == account_id]
+        if row.empty:
+            return {
+                'Velocity': 0.0, 'IO Ratio': 0.0, 'Rapid Withdrawal': 0.0,
+                'Counterparties': 0.0, 'Holding Time': 0.0, 'Large Tx': 0.0
+            }
+        r = row.iloc[0]
+        return {
+            'Velocity': float(r.get('velocity_score', 0.0)),
+            'IO Ratio': float(r.get('ratio_score', 0.0)),
+            'Rapid Withdrawal': float(r.get('withdrawal_score', 0.0)),
+            'Counterparties': float(r.get('counterparty_score', 0.0)),
+            'Holding Time': float(r.get('holding_score', 0.0)),
+            'Large Tx': float(r.get('large_tx_score', 0.0)),
+        }
+
+    def compute_shap_attribution(self, features_df: pd.DataFrame, account_id: str) -> Optional[Dict]:
+        """
+        Computes SHAP feature attribution values for an account using IsolationForest TreeExplainer.
+        Returns dict with 'base_value', 'shap_values' (dict of feature -> attribution), and 'total_attribution'.
+        """
+        if features_df.empty or len(features_df) < 5 or account_id not in features_df['account_id'].values:
+            return None
+        try:
+            import shap
+            from sklearn.ensemble import IsolationForest
+
+            cols = ['tx_velocity_24h', 'incoming_outgoing_ratio', 'rapid_withdrawal_ratio',
+                    'unique_counterparties', 'large_tx_ratio', 'tx_count']
+            avail = [c for c in cols if c in features_df.columns]
+            if len(avail) < 2:
+                return None
+
+            X = features_df.set_index('account_id')[avail].fillna(0)
+            iso = IsolationForest(contamination=0.1, random_state=42, n_estimators=100)
+            iso.fit(X)
+
+            explainer = shap.TreeExplainer(iso)
+            shap_vals = explainer.shap_values(X)
+
+            idx = list(X.index).index(account_id)
+            row_vals = shap_vals[idx]
+
+            label_map = {
+                'tx_velocity_24h': 'Velocity (24h)',
+                'incoming_outgoing_ratio': 'Pass-Through IO Ratio',
+                'rapid_withdrawal_ratio': 'Rapid Withdrawal Ratio',
+                'unique_counterparties': 'Unique Counterparties',
+                'large_tx_ratio': 'Large Tx Ratio (>50k)',
+                'tx_count': 'Total Transaction Count'
+            }
+
+            base_val = float(explainer.expected_value[0]) if hasattr(explainer.expected_value, '__iter__') else float(explainer.expected_value)
+            attribs = {}
+            for i, col in enumerate(avail):
+                name = label_map.get(col, col)
+                attribs[name] = float(row_vals[i])
+
+            return {
+                'account_id': account_id,
+                'base_value': round(base_val, 4),
+                'shap_values': attribs,
+                'total_attribution': round(float(sum(row_vals)), 4)
+            }
+        except Exception as e:
+            logger.error(f"SHAP attribution computation error for {account_id}: {e}")
+            return None
+
