@@ -386,8 +386,15 @@ def build_freeze_order_data(account_id: str, db, case_id: str = "CASE-CYBER-2024
     Extracts and auto-populates legal account freeze notice data for a target mule account.
     """
     import pandas as pd
-    acc_df = db.get_accounts()
-    tx_df = db.get_transactions()
+    if hasattr(db, "get_accounts_by_ids"):
+        acc_df = db.get_accounts_by_ids([account_id])
+    else:
+        acc_df = db.get_accounts()
+
+    try:
+        tx_df = db.get_transactions(filters={"account_id": account_id})
+    except TypeError:
+        tx_df = db.get_transactions()
     cmp_df = db.get_complaints()
 
     acc_row = acc_df[acc_df['account_id'] == account_id] if not acc_df.empty else pd.DataFrame()

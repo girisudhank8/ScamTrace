@@ -22,11 +22,17 @@ htmlcov/
 
 # Databases & Local state
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 
+# Large local datasets (>100MB GitHub limit)
+LI-Small_Trans.csv
+
 # Dynamic & Temporary Files
 temp_*.html
+lib/
 *.log
 
 # Generated Forensic Outputs & Uploads (keep directories via .gitkeep)

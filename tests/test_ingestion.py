@@ -108,12 +108,17 @@ def test_ingestion_logs_populated(ingester):
     assert any('✓' in l for l in logs)
 
 
-def test_file_size_rejection(ingester):
-    # Create a fake >50MB file
-    large_data = b'x' * (51 * 1024 * 1024)
+def test_file_size_rejection(ingester, monkeypatch):
+    import config
+    import modules.ingestion as ing_mod
+    assert config.MAX_FILE_SIZE_MB == 1024
+    assert ing_mod.MAX_FILE_SIZE_BYTES == 1024 * 1024 * 1024
+    # Simulate exceeding limit without allocating 1GB in memory during unit test
+    monkeypatch.setattr(ing_mod, 'MAX_FILE_SIZE_BYTES', 1024)
+    large_data = b'x' * 2048
     df, logs = ingester.ingest_csv_bytes(large_data)
     assert df.empty
-    assert any('50MB' in l or 'limit' in l for l in logs)
+    assert any('limit' in l.lower() for l in logs)
 
 
 def test_validate_record_valid(ingester):
@@ -167,3 +172,23 @@ def test_sample_template_format(ingester):
     assert 'transaction_id' in template
     assert 'sender_account' in template
     assert 'amount' in template
+
+
+def test_ingest_ibm_aml_csv_format(ingester):
+    ibm_csv = (
+        b"Timestamp,From Bank,Account,To Bank,Account,Amount Received,Receiving Currency,Amount Paid,Payment Currency,Payment Format,Is Laundering\n"
+        b"2022/09/01 00:08,011,8000ECA90,011,8000ECA90,3195403.00,US Dollar,3195403.00,US Dollar,Reinvestment,0\n"
+        b"2022/09/01 00:02,70,10042B660,22661,805F7F2B0,70831.64,US Dollar,70831.64,US Dollar,Cash,1\n"
+    )
+    df, logs = ingester.ingest_csv_bytes(ibm_csv)
+    assert len(df) == 2
+    assert set(df['sender_account']) == {'8000ECA90', '10042B660'}
+    assert set(df['receiver_account']) == {'8000ECA90', '805F7F2B0'}
+    assert df.loc[df['sender_account'] == '10042B660', 'complaint_id'].iloc[0] == 'AML-CASH'
+    assert pd.isna(df.loc[df['sender_account'] == '8000ECA90', 'complaint_id'].iloc[0])
+
+
+def test_no_demo_autoload_flag():
+    import config
+    assert config.AUTO_LOAD_DEMO is False
+    assert config.MAX_FILE_SIZE_MB == 1024

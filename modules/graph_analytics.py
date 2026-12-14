@@ -26,35 +26,40 @@ class TransactionGraph:
     def build_graph(self):
         self.G.clear()
         if not self.accounts_df.empty:
-            for _, acc in self.accounts_df.iterrows():
+            for acc in self.accounts_df.itertuples(index=False):
+                acc_id = str(getattr(acc, 'account_id'))
                 self.G.add_node(
-                    str(acc['account_id']),
-                    holder=str(acc.get('account_holder', acc['account_id'])),
-                    account_type=str(acc.get('account_type', 'UNKNOWN')),
-                    bank=str(acc.get('bank_name', '')),
-                    risk_status=str(acc.get('risk_status', 'NORMAL')),
-                    upi_id=str(acc.get('upi_id', ''))
+                    acc_id,
+                    holder=str(getattr(acc, 'account_holder', acc_id)),
+                    account_type=str(getattr(acc, 'account_type', 'UNKNOWN')),
+                    bank=str(getattr(acc, 'bank_name', '')),
+                    risk_status=str(getattr(acc, 'risk_status', 'NORMAL')),
+                    upi_id=str(getattr(acc, 'upi_id', ''))
                 )
 
         if not self.transactions_df.empty:
-            for _, tx in self.transactions_df.iterrows():
-                s, r = str(tx['sender_account']), str(tx['receiver_account'])
+            for tx in self.transactions_df.itertuples(index=False):
+                s = str(getattr(tx, 'sender_account'))
+                r = str(getattr(tx, 'receiver_account'))
                 if s not in self.G:
                     self.G.add_node(s, holder=s, account_type='UNKNOWN', risk_status='NORMAL')
                 if r not in self.G:
                     self.G.add_node(r, holder=r, account_type='UNKNOWN', risk_status='NORMAL')
 
-                cid = str(tx.get('complaint_id', '')) if pd.notna(tx.get('complaint_id')) else ''
+                raw_cid = getattr(tx, 'complaint_id', None)
+                cid = str(raw_cid) if pd.notna(raw_cid) else ''
+                amt = float(getattr(tx, 'amount'))
                 if self.G.has_edge(s, r):
-                    self.G[s][r]['amount'] += float(tx['amount'])
+                    self.G[s][r]['amount'] += amt
                     self.G[s][r]['tx_count'] = self.G[s][r].get('tx_count', 1) + 1
                     if cid and not self.G[s][r].get('complaint_id'):
                         self.G[s][r]['complaint_id'] = cid
                 else:
-                    self.G.add_edge(s, r,
-                        amount=float(tx['amount']),
-                        timestamp=str(tx.get('timestamp', '')),
-                        transaction_id=str(tx['transaction_id']),
+                    self.G.add_edge(
+                        s, r,
+                        amount=amt,
+                        timestamp=str(getattr(tx, 'timestamp', '')),
+                        transaction_id=str(getattr(tx, 'transaction_id')),
                         complaint_id=cid,
                         tx_count=1
                     )
@@ -202,9 +207,10 @@ class TransactionGraph:
             if cmp_txs.empty:
                 continue
             accs = set(cmp_txs['sender_account'].tolist() + cmp_txs['receiver_account'].tolist())
-            # Extend via BFS
-            for root in list(accs):
-                for p in self.trace_money_trail(root, max_depth=3):
+            # Extend via BFS (cap roots for very large clusters so correlation stays responsive)
+            roots = list(accs)[:100]
+            for root in roots:
+                for p in self.trace_money_trail(root, max_depth=2 if len(accs) > 100 else 3):
                     for a in p['path']:
                         accs.add(a)
             complaint_accounts[cid] = accs

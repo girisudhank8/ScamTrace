@@ -45,66 +45,122 @@ class FraudDetector:
             return pd.DataFrame()
 
         df = transactions_df.copy()
-        df['timestamp'] = pd.to_datetime(df['timestamp'])
-        df = df.sort_values('timestamp')
+        df['timestamp'] = pd.to_datetime(df['timestamp'], errors='coerce')
+        df = df.dropna(subset=['timestamp']).sort_values('timestamp')
+        if df.empty:
+            return pd.DataFrame()
 
-        all_accounts = set(df['sender_account'].unique()) | set(df['receiver_account'].unique())
+        # Vectorized pre-indexing by sender and receiver (avoids O(N_accounts * N_tx) scans)
+        df['_ts_ns'] = df['timestamp'].astype('int64')
+        df['_dow'] = df['timestamp'].dt.day_of_week
+        df['_amt'] = pd.to_numeric(df['amount'], errors='coerce').fillna(0.0).astype(float)
+
+        sent_map = {}
+        for acc, grp in df.groupby('sender_account', sort=False):
+            ts_arr = grp['_ts_ns'].to_numpy()
+            amt_arr = grp['_amt'].to_numpy()
+            cum_arr = np.concatenate(([0.0], np.cumsum(amt_arr)))
+            sent_map[acc] = (
+                ts_arr,
+                amt_arr,
+                cum_arr,
+                grp['receiver_account'].to_numpy(),
+                grp['_dow'].to_numpy(),
+            )
+
+        recv_map = {}
+        for acc, grp in df.groupby('receiver_account', sort=False):
+            recv_map[acc] = (
+                grp['_ts_ns'].to_numpy(),
+                grp['_amt'].to_numpy(),
+                grp['sender_account'].to_numpy(),
+                grp['_dow'].to_numpy(),
+            )
+
+        NS_24H = 24 * 3600 * 1_000_000_000
+        NS_6H = 6 * 3600 * 1_000_000_000
+        all_accounts = set(sent_map.keys()) | set(recv_map.keys())
         features = []
 
         for account in all_accounts:
-            sent = df[df['sender_account'] == account]
-            received = df[df['receiver_account'] == account]
-            total_sent = float(sent['amount'].sum())
-            total_received = float(received['amount'].sum())
-            tx_count = len(sent) + len(received)
+            s_entry = sent_map.get(account)
+            r_entry = recv_map.get(account)
 
-            all_tx = pd.concat([sent, received]).sort_values('timestamp')
+            if s_entry is not None:
+                s_ts, s_amt, s_cum, s_cp, s_dow = s_entry
+                total_sent = float(s_cum[-1])
+                n_sent = len(s_ts)
+            else:
+                s_ts = np.empty(0, dtype=np.int64)
+                s_amt = np.empty(0, dtype=np.float64)
+                s_cum = np.array([0.0])
+                s_cp = np.empty(0, dtype=object)
+                s_dow = np.empty(0, dtype=np.int64)
+                total_sent = 0.0
+                n_sent = 0
+
+            if r_entry is not None:
+                r_ts, r_amt, r_cp, r_dow = r_entry
+                total_received = float(r_amt.sum())
+                n_recv = len(r_ts)
+                incoming_sources = int(len(set(r_cp)))
+            else:
+                r_ts = np.empty(0, dtype=np.int64)
+                r_amt = np.empty(0, dtype=np.float64)
+                r_cp = np.empty(0, dtype=object)
+                r_dow = np.empty(0, dtype=np.int64)
+                total_received = 0.0
+                n_recv = 0
+                incoming_sources = 0
+
+            tx_count = n_sent + n_recv
 
             # 1. Max tx velocity in 24h window
+            if n_sent and n_recv:
+                all_ts = np.sort(np.concatenate([s_ts, r_ts]))
+                all_amt = np.concatenate([s_amt, r_amt])
+                all_dow = np.concatenate([s_dow, r_dow])
+            elif n_sent:
+                all_ts, all_amt, all_dow = s_ts, s_amt, s_dow
+            else:
+                all_ts, all_amt, all_dow = r_ts, r_amt, r_dow
+
             max_velocity = 0
-            if len(all_tx) > 0:
-                for i in range(min(len(all_tx), 50)):
-                    t0 = all_tx.iloc[i]['timestamp']
-                    w = all_tx[(all_tx['timestamp'] >= t0) & (all_tx['timestamp'] < t0 + timedelta(hours=24))]
-                    max_velocity = max(max_velocity, len(w))
+            if len(all_ts) > 0:
+                probe_n = min(len(all_ts), 50)
+                ends = np.searchsorted(all_ts, all_ts[:probe_n] + NS_24H, side='left')
+                max_velocity = int((ends - np.arange(probe_n)).max())
 
             # 2. IO ratio
-            if total_received > 0:
-                io_ratio = total_sent / total_received
-            else:
-                io_ratio = 0.0
+            io_ratio = (total_sent / total_received) if total_received > 0 else 0.0
 
-            # 3. Rapid withdrawal ratio (out within 6h of receiving)
+            # 3. Rapid withdrawal ratio (out within 6h of receiving) & 5. Holding time
             rapid_out = 0.0
-            for _, rx in received.iterrows():
-                rx_time = rx['timestamp']
-                w_out = sent[(sent['timestamp'] >= rx_time) & (sent['timestamp'] <= rx_time + timedelta(hours=6))]
-                rapid_out += float(w_out['amount'].sum())
+            avg_hold = 999.0
+            if n_recv > 0 and n_sent > 0 and total_received > 0:
+                lo = np.searchsorted(s_ts, r_ts, side='left')
+                hi = np.searchsorted(s_ts, r_ts + NS_6H, side='right')
+                rapid_out = float(np.sum(s_cum[hi] - s_cum[lo]))
+
+                nxt_idx = np.searchsorted(s_ts, r_ts, side='right')
+                valid_hold = nxt_idx < n_sent
+                if np.any(valid_hold):
+                    avg_hold = float(np.mean((s_ts[nxt_idx[valid_hold]] - r_ts[valid_hold]) / 3.6e12))
+
             rwr = min(rapid_out / total_received, 1.0) if total_received > 0 else 0.0
 
             # 4. Unique counterparties
-            counterparties = set(sent['receiver_account'].unique()) | set(received['sender_account'].unique())
-            unique_count = len(counterparties)
+            unique_count = len(set(s_cp) | set(r_cp))
 
-            # 5. Average holding time
-            hold_times = []
-            for _, rx in received.iterrows():
-                nxt = sent[sent['timestamp'] > rx['timestamp']]
-                if not nxt.empty:
-                    h = (nxt['timestamp'].min() - rx['timestamp']).total_seconds() / 3600
-                    hold_times.append(h)
-            avg_hold = float(np.mean(hold_times)) if hold_times else 999.0
-
-            # 6. Large tx ratio
-            all_amounts = pd.concat([sent['amount'], received['amount']])
-            large_ratio = float((all_amounts > 50000).mean()) if len(all_amounts) > 0 else 0.0
-
-            # 7. Weekend activity
-            weekend_ratio = float(all_tx['timestamp'].dt.day_of_week.isin([5, 6]).mean()) if len(all_tx) > 0 else 0.0
+            # 6. Large tx ratio & 7. Weekend activity
+            large_ratio = float(np.mean(all_amt > 50000)) if len(all_amt) > 0 else 0.0
+            weekend_ratio = float(np.mean((all_dow == 5) | (all_dow == 6))) if len(all_dow) > 0 else 0.0
 
             features.append({
-                'account_id': account, 'tx_count': tx_count,
-                'total_sent': total_sent, 'total_received': total_received,
+                'account_id': account,
+                'tx_count': tx_count,
+                'total_sent': total_sent,
+                'total_received': total_received,
                 'tx_velocity_24h': max_velocity,
                 'incoming_outgoing_ratio': round(io_ratio, 4),
                 'rapid_withdrawal_ratio': round(rwr, 4),
@@ -112,8 +168,8 @@ class FraudDetector:
                 'avg_holding_time_hours': round(avg_hold, 2),
                 'large_tx_ratio': round(large_ratio, 4),
                 'weekend_activity_ratio': round(weekend_ratio, 4),
-                'incoming_sources': int(received['sender_account'].nunique()),
-                'net_flow': total_received - total_sent
+                'incoming_sources': incoming_sources,
+                'net_flow': total_received - total_sent,
             })
 
         self.features_df = pd.DataFrame(features)

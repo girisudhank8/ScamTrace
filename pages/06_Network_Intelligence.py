@@ -12,43 +12,46 @@ import plotly.graph_objects as go
 import config
 from modules.database import DatabaseManager
 from modules.graph_analytics import TransactionGraph
+from modules import ui
 
 st.set_page_config(page_title="Network Intelligence — SCAMTRACE", layout="wide", page_icon="🌐")
 
-css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'style.css')
-if os.path.exists(css_path):
-    with open(css_path) as f:
-        st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 @st.cache_resource
 def get_db():
     db = DatabaseManager()
-    if not db.is_data_loaded():
-        db.load_synthetic_data()
+    db.ensure_default_dataset()
     return db
+
 
 @st.cache_data(ttl=300)
 def load_data():
     db = get_db()
-    return db.get_transactions(), db.get_accounts()
+    return db.get_analytical_sample(max_rows=15000)
+
 
 db = get_db()
-tx_df, acc_df = load_data()
+tx_df, acc_df, is_sampled = load_data()
 
-MULE_IDS  = {f'ACC_M{i:03d}' for i in range(1, 11)}
-VICTIM_IDS = {f'ACC_V00{i}' for i in range(1, 6)}
+critical_accs = set(acc_df[acc_df["risk_status"] == "CRITICAL"]["account_id"].tolist()) if not acc_df.empty else set()
+high_accs = set(acc_df[acc_df["risk_status"].isin(["HIGH", "MEDIUM"])]["account_id"].tolist()) if not acc_df.empty else set()
+MULE_IDS = {f'ACC_M{i:03d}' for i in range(1, 11)} | high_accs
+VICTIM_IDS = {f'ACC_V00{i}' for i in range(1, 6)} | critical_accs
 
-st.markdown("## 🌐 Network Intelligence")
-st.markdown(
-    f"<div style='background:#1a1a2e;border:1px solid #d29922;border-radius:6px;"
-    f"padding:8px 12px;font-size:11px;color:#d29922;margin-bottom:16px;'>"
-    f"{config.SYNTHETIC_DATA_DISCLAIMER}</div>",
-    unsafe_allow_html=True,
+ui.init_page(
+    db=db,
+    module_tag="MODULE 06 · NETWORK GRAPH",
+    title="Network Intelligence",
+    subtitle="Full transaction topology explorer with PageRank, betweenness centrality, community clustering, and wash-trading cycle detection.",
 )
 
 if tx_df.empty:
-    st.warning("No data loaded. Go to Overview and load demo data.")
+    st.warning("No data loaded. Load a dataset from Home or Data Ingestion.")
     st.stop()
+
+if is_sampled:
+    total_cnt = db.get_table_counts().get("transactions", len(tx_df))
+    st.info(f"Large dataset active ({total_cnt:,} transactions): graph analytics operates on all flagged/laundering flows + baseline sample ({len(tx_df):,} edges).")
 
 tx_df['timestamp'] = pd.to_datetime(tx_df['timestamp'])
 
@@ -118,8 +121,8 @@ if render_btn or 'net_html' in st.session_state:
                 from pyvis.network import Network
                 import math
 
-                net = Network(height="580px", width="100%", bgcolor="#0d1117",
-                              font_color="#e6edf3", directed=True)
+                net = Network(height="580px", width="100%", bgcolor="#0a0f1a",
+                              font_color="#e2e8f0", directed=True)
 
                 # Physics options
                 physics_opts = {
@@ -202,11 +205,12 @@ if render_btn or 'net_html' in st.session_state:
     if net_html:
         components.html(net_html, height=590, scrolling=True)
         st.markdown("""
-        <div style="font-size:11px;color:#8b949e;margin-top:4px;">
-        🔴 Victim/Critical &nbsp;|&nbsp; 🟠 Mule/High &nbsp;|&nbsp;
-        🔵 Medium &nbsp;|&nbsp; ⚫ Normal &nbsp;|&nbsp;
-        <span style="color:#f85149;">━━ Complaint-linked</span>
-        &nbsp;|&nbsp; Node size ∝ transaction volume
+        <div class="st-panel" style="display:flex;gap:16px;font-size:0.78rem;color:#94a3b8;padding:10px 14px;margin-top:8px;flex-wrap:wrap;">
+        <span><span style="color:#ef4444;">●</span> Victim / Critical</span>
+        <span><span style="color:#f59e0b;">●</span> Mule / High</span>
+        <span><span style="color:#3b82f6;">●</span> Normal / Medium</span>
+        <span><span style="color:#ef4444;">━━</span> Complaint-linked Edge</span>
+        <span>· Node size proportional to volume</span>
         </div>""", unsafe_allow_html=True)
     else:
         st.warning("PyVis not installed. Install with: `pip install pyvis`")
@@ -248,13 +252,9 @@ if render_btn or 'net_html' in st.session_state:
             fig = px.scatter(node_metrics, x='betweenness_centrality', y='pagerank',
                              size='in_degree', color='risk_status',
                              hover_data=['account_id', 'holder'],
-                             color_discrete_map={'CRITICAL':'#f85149','HIGH':'#d29922',
-                                                 'MEDIUM':'#58a6ff','NORMAL':'#1f6feb','LOW':'#3fb950'},
-                             template='plotly_dark',
-                             title='Betweenness Centrality vs PageRank')
-            fig.update_layout(paper_bgcolor='#161b22', plot_bgcolor='#0d1117',
-                              height=320, margin=dict(l=0,r=0,t=40,b=0),
-                              font=dict(color='#e6edf3'))
+                             color_discrete_map={'CRITICAL': '#ef4444', 'HIGH': '#f59e0b',
+                                                 'MEDIUM': '#3b82f6', 'NORMAL': '#14b8a6', 'LOW': '#10b981'})
+            ui.style_plotly(fig, height=330, title='Betweenness Centrality vs PageRank')
             st.plotly_chart(fig, use_container_width=True)
 
     with tab_node:
@@ -305,12 +305,9 @@ if render_btn or 'net_html' in st.session_state:
             st.dataframe(comm_df, use_container_width=True, hide_index=True)
 
             fig_c = px.bar(comm_df.head(20), x='Community', y='Size',
-                           color='Has Flagged Accounts', template='plotly_dark',
-                           color_discrete_map={'⚠️ Yes': '#d29922', 'No': '#1f6feb'},
-                           title='Community Sizes')
-            fig_c.update_layout(paper_bgcolor='#161b22', plot_bgcolor='#0d1117',
-                                height=260, margin=dict(l=0,r=0,t=40,b=0),
-                                font=dict(color='#e6edf3'))
+                           color='Has Flagged Accounts',
+                           color_discrete_map={'⚠️ Yes': '#f59e0b', 'No': '#2563eb'})
+            ui.style_plotly(fig_c, height=270, title='Community Sizes')
             st.plotly_chart(fig_c, use_container_width=True)
 
     with tab_cycles:
@@ -328,11 +325,11 @@ if render_btn or 'net_html' in st.session_state:
                     edge_txs = tx_df[(tx_df['sender_account']==s) & (tx_df['receiver_account']==r)]
                     total += float(edge_txs['amount'].sum())
                 st.markdown(f"""
-                <div style="background:#161b22;border:1px solid {'#d29922' if is_suspicious else '#21262d'};
-                     border-radius:6px;padding:10px 14px;margin-bottom:6px;">
-                  <div style="color:#e6edf3;font-size:12px;font-weight:600;">Cycle {i+1}: {cycle_str}</div>
-                  <div style="color:#8b949e;font-size:11px;margin-top:4px;">
-                    {badge} &nbsp;|&nbsp; Total amount: ₹{total:,.0f}
+                <div style="background:#111827;border:1px solid #1e293b;border-left:3px solid {'#f59e0b' if is_suspicious else '#3b82f6'};
+                     border-radius:8px;padding:11px 14px;margin-bottom:7px;">
+                  <div style="color:#f1f5f9;font-size:0.83rem;font-weight:600;font-family:'JetBrains Mono',monospace;">Cycle {i+1}: {cycle_str}</div>
+                  <div style="color:#94a3b8;font-size:0.76rem;margin-top:4px;">
+                    {badge} &nbsp;|&nbsp; Total amount: <b style="color:#e2e8f0;">₹{total:,.0f}</b>
                   </div>
                 </div>""", unsafe_allow_html=True)
         else:
@@ -340,9 +337,8 @@ if render_btn or 'net_html' in st.session_state:
 
 else:
     st.markdown("""
-    <div style="background:#161b22;border:1px dashed #21262d;border-radius:8px;
-         padding:60px 40px;text-align:center;color:#8b949e;">
-        <div style="font-size:48px;margin-bottom:16px;">🌐</div>
-        <div style="font-size:16px;color:#e6edf3;">Configure filters above and click "Render Network Graph"</div>
-        <div style="font-size:12px;margin-top:8px;">Start with "Flagged / Mule Only" for the most revealing view</div>
+    <div class="st-empty-state">
+        <div style="font-size:2.4rem;margin-bottom:12px;">🌐</div>
+        <div style="font-size:1rem;font-weight:600;color:#f1f5f9;">Configure Filters & Render Network Graph</div>
+        <div style="font-size:0.82rem;margin-top:6px;color:#94a3b8;">Try <b>Flagged / Mule Only</b> for focused investigation of high-risk clusters.</div>
     </div>""", unsafe_allow_html=True)

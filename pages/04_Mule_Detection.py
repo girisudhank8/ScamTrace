@@ -11,35 +11,47 @@ import config
 from modules.database import DatabaseManager
 from modules.fraud_detection import FraudDetector, RISK_DISCLAIMER
 from modules.reports import build_freeze_order_data, generate_freeze_order_text, generate_freeze_order_pdf
+from modules import ui
 
 st.set_page_config(page_title="Mule Detection — SCAMTRACE", layout="wide", page_icon="🎯")
-
-css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'style.css')
-if os.path.exists(css_path):
-    with open(css_path) as f:
-        st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 
 @st.cache_resource
 def get_db():
     db = DatabaseManager()
-    if not db.is_data_loaded():
-        db.load_synthetic_data()
+    db.ensure_default_dataset()
     return db
+
+
+@st.cache_data(ttl=300)
+def load_mule_scope():
+    d = get_db()
+    return d.get_analytical_sample(max_rows=20000)
 
 
 db = get_db()
 
-st.markdown("## 🎯 Mule Account Detection")
-st.markdown(f"<div style='background:#1a1a2e;border:1px solid #d29922;border-radius:6px;padding:8px 12px;font-size:11px;color:#d29922;margin-bottom:8px;'>{config.SYNTHETIC_DATA_DISCLAIMER}</div>", unsafe_allow_html=True)
-st.markdown(f"<div style='background:#1a1a2e;border:1px solid #f85149;border-radius:6px;padding:8px 12px;font-size:11px;color:#f85149;margin-bottom:16px;'>{RISK_DISCLAIMER}</div>", unsafe_allow_html=True)
+ui.init_page(
+    db=db,
+    module_tag="MODULE 04 · MULE DETECTION",
+    title="Mule Account Detection & Risk Scoring",
+    subtitle="Explainable 6-factor behavioral scoring, Isolation Forest anomaly detection, SHAP attribution & Sec 102 CrPC notices.",
+    show_risk_disclaimer=True,
+    risk_disclaimer_text=RISK_DISCLAIMER,
+)
 
-tx_df = db.get_transactions()
-acc_df = db.get_accounts()
+tx_df, acc_df, is_sampled = load_mule_scope()
 
 if tx_df.empty:
-    st.warning("No data loaded. Load demo data from Overview page.")
+    st.warning("No data loaded. Load a dataset from Home or Data Ingestion.")
     st.stop()
+
+if is_sampled:
+    total_cnt = db.get_table_counts().get("transactions", len(tx_df))
+    st.info(
+        f"Large dataset active ({total_cnt:,} total transactions): analyzing all flagged/laundering transfers "
+        f"+ contextual baseline ({len(tx_df):,} transactions) for responsive ML scoring."
+    )
 
 # ─── Configuration ───
 with st.expander("⚙️ Detection Configuration", expanded=False):
@@ -77,10 +89,10 @@ if run_btn or 'risk_scores' in st.session_state:
             st.session_state['risk_scores'] = risk_scores
             st.session_state['features'] = features
 
-            # Update DB risk statuses
-            for _, row in risk_scores.iterrows():
-                if row['risk_score'] >= risk_threshold:
-                    db.update_account_risk(row['account_id'], row['risk_level'])
+            # Update DB risk statuses for top flagged accounts (bounded for large datasets)
+            flagged_updates = risk_scores[risk_scores['risk_score'] >= risk_threshold].head(100)
+            for _, row in flagged_updates.iterrows():
+                db.update_account_risk(row['account_id'], row['risk_level'])
 
             db.log_investigation("MULE_DETECTION", f"Analyzed {len(risk_scores)} accounts, {len(detector.flag_mule_accounts(risk_scores, risk_threshold))} flagged above threshold {risk_threshold}")
 
@@ -127,17 +139,8 @@ if run_btn or 'risk_scores' in st.session_state:
             increasing={"marker": {"color": "#f85149"}},
             totals={"marker": {"color": "#1f6feb"}},
         ))
-        wf.update_layout(
-            title=f"Feature Contribution Waterfall (Risk Score: {score}/100)",
-            template='plotly_dark',
-            paper_bgcolor='#161b22',
-            plot_bgcolor='#0d1117',
-            height=260,
-            margin=dict(l=20, r=20, t=35, b=10),
-            font=dict(color='#e6edf3', size=10),
-            yaxis=dict(gridcolor='#21262d', title="Points Added"),
-            xaxis=dict(gridcolor='#21262d')
-        )
+        ui.style_plotly(wf, height=270, title=f"Feature Contribution Waterfall (Risk Score: {score}/100)")
+        wf.update_layout(yaxis_title="Points Added")
         return wf
 
     def render_freeze_order_section(acc_id: str, key_suffix: str = ""):
@@ -239,13 +242,8 @@ if run_btn or 'risk_scores' in st.session_state:
                                 marker_color=['#f85149' if v > 0 else '#58a6ff' for v in s_vals],
                                 text=[f"{v:+.3f}" for v in s_vals], textposition='outside'
                             ))
-                            shap_fig.update_layout(
-                                title=f"SHAP Anomaly Attribution for {acc_id} (Base Value: {shap_info['base_value']})",
-                                template='plotly_dark', paper_bgcolor='#161b22', plot_bgcolor='#0d1117',
-                                height=240, margin=dict(l=20, r=30, t=35, b=10),
-                                font=dict(color='#e6edf3', size=10),
-                                xaxis=dict(gridcolor='#21262d', title="SHAP Value (Positive pushes toward anomaly)")
-                            )
+                            ui.style_plotly(shap_fig, height=250, title=f"SHAP Anomaly Attribution for {acc_id} (Base: {shap_info['base_value']})")
+                            shap_fig.update_layout(xaxis_title="SHAP Value (Positive pushes toward anomaly)")
                             st.plotly_chart(shap_fig, use_container_width=True, key=f"shap_chart_{acc_id}")
                         else:
                             st.info("SHAP attribution is available when statistical features are computed.")
@@ -261,23 +259,21 @@ if run_btn or 'risk_scores' in st.session_state:
 
     with tab_dist:
         st.markdown("#### Risk Score Distribution")
-        fig = px.histogram(risk_scores, x='risk_score', nbins=20, template='plotly_dark',
-                           color_discrete_sequence=['#1f6feb'])
-        fig.add_vline(x=risk_threshold, line_dash="dash", line_color="#f85149",
+        fig = px.histogram(risk_scores, x='risk_score', nbins=20,
+                           color_discrete_sequence=['#2563eb'])
+        fig.add_vline(x=risk_threshold, line_dash="dash", line_color="#ef4444",
                       annotation_text=f"Threshold: {risk_threshold}", annotation_position="top right")
-        fig.update_layout(paper_bgcolor='#161b22', plot_bgcolor='#0d1117', height=300,
-                          margin=dict(l=0, r=0, t=20, b=0), xaxis_title='Risk Score',
-                          yaxis_title='Number of Accounts', font=dict(color='#e6edf3'))
-        fig.update_yaxes(gridcolor='#21262d')
+        ui.style_plotly(fig, height=300)
+        fig.update_layout(xaxis_title='Risk Score', yaxis_title='Number of Accounts')
         st.plotly_chart(fig, use_container_width=True)
 
         # Score by level donut
         level_counts = risk_scores['risk_level'].value_counts().reset_index()
         level_counts.columns = ['level', 'count']
-        fig2 = px.pie(level_counts, values='count', names='level', hole=0.5, template='plotly_dark',
-                      color='level', color_discrete_map={'CRITICAL': '#f85149', 'HIGH': '#d29922', 'MEDIUM': '#58a6ff', 'LOW': '#3fb950'})
-        fig2.update_layout(paper_bgcolor='#161b22', height=250, margin=dict(l=0, r=0, t=10, b=0),
-                           font=dict(color='#e6edf3'), legend=dict(bgcolor='#161b22'))
+        fig2 = px.pie(level_counts, values='count', names='level', hole=0.58,
+                      color='level', color_discrete_map={'CRITICAL': '#ef4444', 'HIGH': '#f59e0b', 'MEDIUM': '#3b82f6', 'LOW': '#14b8a6'})
+        ui.style_plotly(fig2, height=260)
+        fig2.update_traces(marker=dict(line=dict(color='#111827', width=2)))
         st.plotly_chart(fig2, use_container_width=True)
 
     with tab_scatter:
@@ -287,13 +283,10 @@ if run_btn or 'risk_scores' in st.session_state:
             fig3 = px.scatter(merged, x='tx_velocity_24h', y='rapid_withdrawal_ratio',
                               color='risk_score', size='unique_counterparties',
                               hover_data=['account_id'] + (['account_holder'] if 'account_holder' in merged.columns else []),
-                              template='plotly_dark', color_continuous_scale='RdYlGn_r',
+                              color_continuous_scale='Tealrose',
                               labels={'tx_velocity_24h': 'Max Tx Velocity (24h)',
                                       'rapid_withdrawal_ratio': 'Rapid Withdrawal Ratio'})
-            fig3.update_layout(paper_bgcolor='#161b22', plot_bgcolor='#0d1117', height=350,
-                               margin=dict(l=0, r=0, t=20, b=0), font=dict(color='#e6edf3'))
-            fig3.update_yaxes(gridcolor='#21262d')
-            fig3.update_xaxes(gridcolor='#21262d')
+            ui.style_plotly(fig3, height=360)
             st.plotly_chart(fig3, use_container_width=True)
 
     with tab_explain:
@@ -311,10 +304,11 @@ if run_btn or 'risk_scores' in st.session_state:
                 level = acc_row['risk_level']
                 bar_color = {'CRITICAL': '#f85149', 'HIGH': '#d29922', 'MEDIUM': '#58a6ff', 'LOW': '#3fb950'}.get(level, '#3fb950')
                 st.markdown(f"""
-                <div style="background:#161b22;border:1px solid #21262d;border-radius:8px;padding:16px;text-align:center;">
-                    <div style="color:#8b949e;font-size:12px;">RISK SCORE</div>
-                    <div style="color:{bar_color};font-size:48px;font-weight:800;">{score}</div>
-                    <div style="background:{bar_color};color:white;padding:4px 12px;border-radius:4px;display:inline-block;font-weight:700;">{level}</div>
+                <div class="st-kpi-card" style="text-align:center;margin-bottom:12px;">
+                    <div class="st-kpi-accent" style="background:{bar_color};"></div>
+                    <div class="st-kpi-label">COMPOSITE RISK SCORE</div>
+                    <div style="color:{bar_color};font-size:2.8rem;font-weight:800;font-variant-numeric:tabular-nums;margin:6px 0;">{score}</div>
+                    <span style="background:{bar_color};color:white;padding:3px 12px;border-radius:999px;font-size:0.75rem;font-weight:700;letter-spacing:0.05em;">{level}</span>
                 </div>""", unsafe_allow_html=True)
 
                 if feat_row is not None:
@@ -354,13 +348,11 @@ if run_btn or 'risk_scores' in st.session_state:
 
             if 'if_score' in risk_scores.columns:
                 fig5 = px.scatter(risk_scores, x='risk_score', y='if_score',
-                                  color='is_anomaly', template='plotly_dark',
-                                  color_discrete_map={True: '#f85149', False: '#1f6feb'},
+                                  color='is_anomaly',
+                                  color_discrete_map={True: '#ef4444', False: '#2563eb'},
                                   hover_data=['account_id'],
-                                  labels={'risk_score': 'Heuristic Risk Score', 'if_score': 'IF Anomaly Score'},
-                                  title='Isolation Forest vs Heuristic Score')
-                fig5.update_layout(paper_bgcolor='#161b22', plot_bgcolor='#0d1117', height=300,
-                                   margin=dict(l=0, r=0, t=40, b=0), font=dict(color='#e6edf3'))
+                                  labels={'risk_score': 'Heuristic Risk Score', 'if_score': 'IF Anomaly Score'})
+                ui.style_plotly(fig5, height=310, title='Isolation Forest vs Heuristic Score')
                 st.plotly_chart(fig5, use_container_width=True)
 
             anomaly_accs = risk_scores[risk_scores.get('is_anomaly', False)]

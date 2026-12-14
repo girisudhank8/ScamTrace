@@ -80,11 +80,10 @@ def test_get_account_ifsc():
     assert icici_ifsc == 'ICIC0000892'
 
 
-def test_build_freeze_order_data_and_generate_notice():
+def test_build_freeze_order_data_and_generate_notice(tmp_path):
     """Verify auto-population of Target Mule ID, Bank Name, IFSC, UTRs, Complaints, and Inflow."""
-    db = DatabaseManager()
-    if not db.is_data_loaded():
-        db.load_synthetic_data()
+    db = DatabaseManager(db_path=str(tmp_path / "test_freeze.db"))
+    db.load_synthetic_data()
 
     # Target mule account M001
     freeze_data = build_freeze_order_data('ACC_M001', db, case_id='CASE-TEST-MULE')

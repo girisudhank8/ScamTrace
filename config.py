@@ -14,9 +14,11 @@ DB_PATH = os.path.join(BASE_DIR, "scamtrace.db")
 DATA_DIR = os.path.join(BASE_DIR, "data")
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 REPORTS_DIR = os.path.join(BASE_DIR, "reports_output")
+DEFAULT_DATASET_PATH = os.path.join(BASE_DIR, "LI-Small_Trans.csv")
+AUTO_LOAD_DEMO = False
 
-# Limits
-MAX_FILE_SIZE_MB = 50
+# Limits (1 GB)
+MAX_FILE_SIZE_MB = 1024
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 
 # Disclaimers

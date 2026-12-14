@@ -11,33 +11,43 @@ import plotly.graph_objects as go
 import config
 from modules.database import DatabaseManager
 from modules.graph_analytics import TransactionGraph
+from modules import ui
 
 st.set_page_config(page_title="Cross-Complaint — SCAMTRACE", layout="wide", page_icon="🔗")
 
-css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'style.css')
-if os.path.exists(css_path):
-    with open(css_path) as f:
-        st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 @st.cache_resource
 def get_db():
     db = DatabaseManager()
-    if not db.is_data_loaded():
-        db.load_synthetic_data()
+    db.ensure_default_dataset()
     return db
+
+
+@st.cache_data(ttl=300)
+def load_correlation_scope():
+    d = get_db()
+    tx_s, acc_s, is_sampled = d.get_analytical_sample(max_rows=25000)
+    cmp_df = d.get_complaints()
+    return tx_s, acc_s, cmp_df, is_sampled
+
 
 db = get_db()
 
-st.markdown("## 🔗 Cross-Complaint Correlation")
-st.markdown(f"<div style='background:#1a1a2e;border:1px solid #d29922;border-radius:6px;padding:8px 12px;font-size:11px;color:#d29922;margin-bottom:16px;'>{config.SYNTHETIC_DATA_DISCLAIMER}</div>", unsafe_allow_html=True)
+ui.init_page(
+    db=db,
+    module_tag="MODULE 05 · CORRELATION",
+    title="Cross-Complaint Nexus Correlation",
+    subtitle="Identify shared mule recipients, overlapping laundering intermediaries, and synchronized timeframes across cases.",
+)
 
-tx_df = db.get_transactions()
-acc_df = db.get_accounts()
-cmp_df = db.get_complaints()
+tx_df, acc_df, cmp_df, is_sampled = load_correlation_scope()
 
 if tx_df.empty or cmp_df.empty:
-    st.warning("No data loaded. Load demo data from Overview page.")
+    st.warning("No complaint/case clusters loaded. Load a dataset from Home or Data Ingestion.")
     st.stop()
+
+if is_sampled:
+    st.info(f"Analyzing 100% of flagged/laundering case transactions across {len(cmp_df):,} active clusters ({len(tx_df):,} scoped records).")
 
 # ─── Complaint selection ───
 st.markdown("#### Select Complaints to Correlate")
@@ -56,10 +66,12 @@ with col_info:
             if not row.empty:
                 r = row.iloc[0]
                 st.markdown(f"""
-                <div style="background:#161b22;border:1px solid #21262d;border-radius:6px;padding:8px 12px;margin-bottom:6px;">
-                    <span style="color:#58a6ff;font-weight:700;">{cid}</span>
-                    <span style="color:#8b949e;font-size:11px;margin-left:8px;">{r.get('victim_id','')} | ₹{float(r.get('reported_amount',0)):,.0f} | {r.get('report_date','')}</span>
-                    <div style="color:#e6edf3;font-size:11px;margin-top:4px;">{str(r.get('description',''))[:80]}...</div>
+                <div style="background:#111827;border:1px solid #1e293b;border-left:3px solid #3b82f6;border-radius:8px;padding:10px 14px;margin-bottom:7px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <span style="color:#93c5fd;font-weight:700;font-family:'JetBrains Mono',monospace;font-size:0.84rem;">{cid}</span>
+                        <span style="color:#94a3b8;font-size:0.75rem;">{r.get('victim_id','')} · <b style="color:#f1f5f9;">₹{float(r.get('reported_amount',0)):,.0f}</b> · {r.get('report_date','')}</span>
+                    </div>
+                    <div style="color:#cbd5e1;font-size:0.78rem;margin-top:4px;">{str(r.get('description',''))[:100]}</div>
                 </div>""", unsafe_allow_html=True)
 
 if len(selected_cmps) < 2:
@@ -118,10 +130,9 @@ elif correlate_btn or 'correlation_result' in st.session_state:
 
             # Bar chart of shared accounts by complaint count
             fig = px.bar(shared_df.head(15), x='Account ID', y='Complaint Count',
-                         template='plotly_dark', color='Complaint Count',
-                         color_continuous_scale='OrRd', title='Shared Accounts — Complaint Frequency')
-            fig.update_layout(paper_bgcolor='#161b22', plot_bgcolor='#0d1117',
-                              height=280, margin=dict(l=0, r=0, t=40, b=0), font=dict(color='#e6edf3'))
+                         color='Complaint Count',
+                         color_continuous_scale='Teal')
+            ui.style_plotly(fig, height=290, title='Shared Accounts — Complaint Frequency')
             st.plotly_chart(fig, use_container_width=True)
         else:
             st.info("No shared accounts found across selected complaints with current data.")
@@ -130,8 +141,8 @@ elif correlate_btn or 'correlation_result' in st.session_state:
         st.markdown("#### Complaint Correlation Network")
         try:
             from pyvis.network import Network
-            net = Network(height="480px", width="100%", bgcolor="#0d1117",
-                           font_color="#e6edf3", directed=False)
+            net = Network(height="480px", width="100%", bgcolor="#0a0f1a",
+                           font_color="#e2e8f0", directed=False)
             net.set_options('{"physics": {"stabilization": {"iterations": 100}}, "interaction": {"hover": true}}')
 
             # Add complaint nodes
@@ -167,8 +178,10 @@ elif correlate_btn or 'correlation_result' in st.session_state:
                 html = f.read()
             components.html(html, height=490, scrolling=True)
 
-            st.markdown("""<div style="font-size:11px;color:#8b949e;margin-top:4px;">
-            🔴 Complaint nodes | 🟠 Shared accounts (in 2+ complaints) | 🔵 Single-complaint accounts</div>""",
+            st.markdown("""<div class="st-panel" style="display:flex;gap:16px;font-size:0.78rem;color:#94a3b8;padding:10px 14px;margin-top:8px;flex-wrap:wrap;">
+            <span><span style="color:#f85149;">■</span> Complaint Node</span>
+            <span><span style="color:#f59e0b;">●</span> Shared Intermediary (2+ complaints)</span>
+            <span><span style="color:#3b82f6;">●</span> Single-Complaint Account</span></div>""",
             unsafe_allow_html=True)
 
         except ImportError:
@@ -183,10 +196,7 @@ elif correlate_btn or 'correlation_result' in st.session_state:
             # Auto-generate connection analysis
             high_shared = {k: v for k, v in shared.items() if v['complaint_count'] >= 2}
             
-            st.markdown("""
-            <div style="background:#161b22;border:1px solid #21262d;border-radius:8px;padding:16px;margin-bottom:12px;">
-            <div style="color:#58a6ff;font-weight:700;margin-bottom:8px;">🔍 Connection Analysis</div>
-            """, unsafe_allow_html=True)
+            st.markdown("<div style='color:#2dd4bf;font-weight:700;font-size:0.9rem;margin-bottom:10px;'>Connection Analysis</div>", unsafe_allow_html=True)
 
             for acc_id, info in list(high_shared.items())[:5]:
                 cmps_str = ' and '.join(info['appears_in'])
@@ -198,16 +208,14 @@ elif correlate_btn or 'correlation_result' in st.session_state:
                 acc_txs['timestamp'] = pd.to_datetime(acc_txs['timestamp'])
 
                 st.markdown(f"""
-                <div style="background:#0d1117;border-left:3px solid #d29922;padding:12px;margin-bottom:8px;border-radius:0 6px 6px 0;">
-                    <div style="color:#d29922;font-weight:700;font-size:13px;">{acc_id} — {name}</div>
-                    <div style="color:#e6edf3;font-size:12px;margin-top:4px;">
-                        This account appears as a common intermediary in <b>{cmps_str}</b>.
-                        It processed ₹{info['total_amount']:,.0f} total across {len(acc_txs)} transactions.
-                        {"The repeated use of this account across multiple victim complaints suggests coordinated operation." if info['complaint_count'] >= 2 else ""}
+                <div style="background:#111827;border:1px solid #1e293b;border-left:3px solid #f59e0b;padding:12px 14px;margin-bottom:8px;border-radius:8px;">
+                    <div style="color:#fbbf24;font-weight:700;font-size:0.86rem;font-family:'JetBrains Mono',monospace;">{acc_id} — {name}</div>
+                    <div style="color:#cbd5e1;font-size:0.81rem;margin-top:4px;line-height:1.45;">
+                        Common intermediary across <b>{cmps_str}</b>.
+                        Processed <b>₹{info['total_amount']:,.0f}</b> across {len(acc_txs)} transactions.
+                        {"Repeated reuse across multiple victim complaints indicates coordinated mule infrastructure." if info['complaint_count'] >= 2 else ""}
                     </div>
                 </div>""", unsafe_allow_html=True)
-
-            st.markdown("</div>", unsafe_allow_html=True)
 
             # Specific evidence
             st.markdown("**Specific Evidence:**")
@@ -245,11 +253,9 @@ elif correlate_btn or 'correlation_result' in st.session_state:
             
             fig_tl = px.scatter(all_complaint_txs, x='timestamp', y='complaint_id',
                                 size='amount', color='complaint_id', hover_data=['sender_account', 'receiver_account', 'amount'],
-                                template='plotly_dark', title='Complaint Transaction Timeline',
+                                color_discrete_sequence=ui.PLOTLY_PALETTE,
                                 labels={'timestamp': 'Date/Time', 'complaint_id': 'Complaint'})
-            fig_tl.update_layout(paper_bgcolor='#161b22', plot_bgcolor='#0d1117', height=300,
-                                  margin=dict(l=0, r=0, t=40, b=0), font=dict(color='#e6edf3'))
-            fig_tl.update_xaxes(gridcolor='#21262d')
+            ui.style_plotly(fig_tl, height=310, title='Complaint Transaction Timeline')
             st.plotly_chart(fig_tl, use_container_width=True)
 
             # Detailed complaint tx table

@@ -19,47 +19,43 @@ from modules.reports import (
     generate_freeze_order_pdf
 )
 from modules.graph_analytics import TransactionGraph
+from modules import ui
 
 st.set_page_config(page_title="Forensic Reports — SCAMTRACE", layout="wide", page_icon="📋")
-
-css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'style.css')
-if os.path.exists(css_path):
-    with open(css_path) as f:
-        st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 
 @st.cache_resource
 def get_db():
     db = DatabaseManager()
-    if not db.is_data_loaded():
-        db.load_synthetic_data()
+    db.ensure_default_dataset()
     return db
 
 
-db  = get_db()
-em  = EvidenceManager(db_manager=db)
+@st.cache_data(ttl=300)
+def load_report_scope():
+    d = get_db()
+    tx_s, acc_s, is_sampled = d.get_analytical_sample(max_rows=15000)
+    cmp_df = d.get_complaints()
+    stats = d.get_overview_stats()
+    return tx_s, acc_s, cmp_df, stats, is_sampled
 
-st.markdown("## 📋 Forensic Reports & Legal Requisitions")
-st.markdown(
-    f"<div style='background:#1a1a2e;border:1px solid #d29922;border-radius:6px;"
-    f"padding:8px 12px;font-size:11px;color:#d29922;margin-bottom:8px;'>"
-    f"{config.SYNTHETIC_DATA_DISCLAIMER}</div>",
-    unsafe_allow_html=True,
-)
-st.markdown(
-    "<div style='background:#1a1a2e;border:1px solid #21262d;border-radius:6px;"
-    "padding:8px 12px;font-size:11px;color:#8b949e;margin-bottom:16px;'>"
-    "This platform generates forensic investigation dossiers and legal debit-freeze notices from synthetic data for demonstration purposes. "
-    "It does not represent real financial records or establish criminality.</div>",
-    unsafe_allow_html=True,
+
+db = get_db()
+em = EvidenceManager(db_manager=db)
+
+ui.init_page(
+    db=db,
+    module_tag="MODULE 07 · FORENSIC REPORTING",
+    title="Forensic Reports & Legal Requisitions",
+    subtitle="Compile court-ready PDF dossiers with embedded graph topology and automated Section 102 CrPC debit-freeze notices.",
+    show_risk_disclaimer=True,
+    risk_disclaimer_text="Forensic dossiers and statutory freeze requisition templates are compiled for investigative demonstration purposes only.",
 )
 
-tx_df  = db.get_transactions()
-acc_df = db.get_accounts()
-cmp_df = db.get_complaints()
+tx_df, acc_df, cmp_df, full_stats, is_sampled = load_report_scope()
 
 if tx_df.empty:
-    st.warning("No data loaded. Load demo data from Overview page.")
+    st.warning("No data loaded. Load a dataset from Home or Data Ingestion.")
     st.stop()
 
 tx_df['timestamp'] = pd.to_datetime(tx_df['timestamp'])
@@ -149,15 +145,14 @@ with report_tabs[0]:
             # Evidence records
             ev_records = em.get_evidence_records() if inc_evidence else []
 
-            # TX summary
-            complaint_txs = tx_df[tx_df['complaint_id'].isin(sel_cmps)] if sel_cmps else tx_df
+            # TX summary (full DB stats when available)
             tx_summary = {
-                'total': len(tx_df),
-                'total_amount': float(tx_df['amount'].sum()),
+                'total': full_stats.get('total_tx', len(tx_df)),
+                'total_amount': full_stats.get('total_amt', float(tx_df['amount'].sum())),
                 'date_from': str(tx_df['timestamp'].min())[:10],
                 'date_to':   str(tx_df['timestamp'].max())[:10],
-                'flagged': int(tx_df['complaint_id'].notna().sum()),
-                'unique_accounts': int(pd.concat([tx_df['sender_account'], tx_df['receiver_account']]).nunique()),
+                'flagged': full_stats.get('flagged_tx', int(tx_df['complaint_id'].notna().sum())),
+                'unique_accounts': full_stats.get('total_accounts', int(pd.concat([tx_df['sender_account'], tx_df['receiver_account']]).nunique())),
             }
 
             # Logs
@@ -216,10 +211,10 @@ with report_tabs[1]:
     st.markdown("Statutory requisition notice under **Section 102 of the Code of Criminal Procedure, 1973** (Section 106 BNSS 2023) "
                 "read with **Section 91 Cr.P.C.** for immediate service to bank nodal officers.")
 
-    # Target account selector
-    mule_candidates = [f'ACC_M{i:03d}' for i in range(1, 11)]
-    avail_accs = acc_df['account_id'].tolist() if not acc_df.empty else mule_candidates
-    sorted_accs = [a for a in mule_candidates if a in avail_accs] + [a for a in avail_accs if a not in mule_candidates]
+    # Target account selector (prioritize flagged accounts from active DB)
+    sorted_accs = db.get_priority_accounts(limit=250)
+    if not sorted_accs and not acc_df.empty:
+        sorted_accs = acc_df['account_id'].tolist()[:250]
 
     sel_target_acc = st.selectbox(
         "Select Target Mule Account for Debit Freeze Notice",
@@ -303,16 +298,19 @@ if os.path.exists(reports_dir):
             mtime = datetime.fromtimestamp(os.path.getmtime(rpath)).strftime('%Y-%m-%d %H:%M')
             with open(rpath, 'rb') as f:
                 rb = f.read()
-            st.markdown(f"""
-            <div style="background:#161b22;border:1px solid #21262d;border-radius:6px;
-                 padding:10px 14px;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;">
-              <div>
-                <span style="color:#e6edf3;font-weight:600;">{rf}</span>
-                <span style="color:#8b949e;font-size:11px;margin-left:12px;">{mtime} &nbsp;|&nbsp; {size/1024:.1f} KB</span>
-              </div>
-            </div>""", unsafe_allow_html=True)
-            st.download_button(f"⬇️ {rf}", data=rb, file_name=rf, mime="application/pdf",
-                               key=f"dl_{rf}")
+            rc_info, rc_btn = st.columns([3, 1])
+            with rc_info:
+                st.markdown(f"""
+                <div style="background:#111827;border:1px solid #1e293b;border-radius:8px;
+                     padding:10px 14px;display:flex;align-items:center;justify-content:space-between;">
+                  <div>
+                    <span style="color:#f1f5f9;font-weight:600;font-size:0.86rem;">{rf}</span>
+                    <span style="color:#94a3b8;font-size:0.75rem;margin-left:12px;font-family:'JetBrains Mono',monospace;">{mtime} · {size/1024:.1f} KB</span>
+                  </div>
+                </div>""", unsafe_allow_html=True)
+            with rc_btn:
+                st.download_button("⬇️ Download PDF", data=rb, file_name=rf, mime="application/pdf",
+                                   key=f"dl_{rf}", use_container_width=True)
     else:
         st.info("No reports generated yet. Use the form above to create your first report.")
 else:

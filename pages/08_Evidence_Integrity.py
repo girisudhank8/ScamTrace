@@ -10,30 +10,26 @@ from datetime import datetime
 import config
 from modules.database import DatabaseManager
 from modules.evidence import EvidenceManager
+from modules import ui
 
 st.set_page_config(page_title="Evidence Integrity — SCAMTRACE", layout="wide", page_icon="🔐")
 
-css_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'style.css')
-if os.path.exists(css_path):
-    with open(css_path) as f:
-        st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 @st.cache_resource
 def get_db():
     db = DatabaseManager()
-    if not db.is_data_loaded():
-        db.load_synthetic_data()
+    db.ensure_default_dataset()
     return db
+
 
 db = get_db()
 em = EvidenceManager(db_manager=db)
 
-st.markdown("## 🔐 Evidence Integrity")
-st.markdown(
-    f"<div style='background:#1a1a2e;border:1px solid #d29922;border-radius:6px;"
-    f"padding:8px 12px;font-size:11px;color:#d29922;margin-bottom:16px;'>"
-    f"{config.SYNTHETIC_DATA_DISCLAIMER}</div>",
-    unsafe_allow_html=True,
+ui.init_page(
+    db=db,
+    module_tag="MODULE 08 · EVIDENCE VAULT",
+    title="Evidence Integrity & Chain of Custody",
+    subtitle="Immutable raw evidence preservation with SHA-256 cryptographic hashing, verification, and audit logging.",
 )
 
 tab_register, tab_registry, tab_verify, tab_custody = st.tabs(
@@ -48,7 +44,7 @@ with tab_register:
 
     up_file = st.file_uploader("Upload file to register as evidence",
                                 type=['csv','xlsx','pdf','txt','json'],
-                                help="Supported: CSV, Excel, PDF, TXT, JSON. Max 50MB.")
+                                help=f"Supported: CSV, Excel, PDF, TXT, JSON. Max {config.MAX_FILE_SIZE_MB}MB (1 GB).")
 
     if up_file:
         file_bytes = up_file.getvalue()
@@ -56,18 +52,18 @@ with tab_register:
         sha_preview = EvidenceManager.compute_sha256_bytes(file_bytes)
 
         st.markdown(f"""
-        <div style="background:#161b22;border:1px solid #21262d;border-radius:8px;padding:14px;">
-          <div style="color:#8b949e;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">File Information</div>
+        <div class="st-panel">
+          <div style="color:#94a3b8;font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">File Cryptographic Fingerprint</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-            <div><span style="color:#8b949e;font-size:11px;">Filename:</span>
-                 <span style="color:#e6edf3;font-size:12px;margin-left:6px;">{up_file.name}</span></div>
-            <div><span style="color:#8b949e;font-size:11px;">Size:</span>
-                 <span style="color:#e6edf3;font-size:12px;margin-left:6px;">{size_mb:.3f} MB ({len(file_bytes):,} bytes)</span></div>
+            <div><span style="color:#64748b;font-size:0.75rem;">Filename:</span>
+                 <span style="color:#f1f5f9;font-size:0.82rem;font-weight:600;margin-left:6px;">{up_file.name}</span></div>
+            <div><span style="color:#64748b;font-size:0.75rem;">Size:</span>
+                 <span style="color:#f1f5f9;font-size:0.82rem;font-family:'JetBrains Mono',monospace;margin-left:6px;">{size_mb:.3f} MB ({len(file_bytes):,} B)</span></div>
           </div>
           <div style="margin-top:10px;">
-            <div style="color:#8b949e;font-size:11px;margin-bottom:4px;">SHA-256 Hash (computed):</div>
-            <div style="font-family:monospace;font-size:11px;color:#3fb950;background:#0d1117;
-                 padding:8px;border-radius:4px;word-break:break-all;">{sha_preview}</div>
+            <div style="color:#64748b;font-size:0.74rem;margin-bottom:4px;">SHA-256 Digest:</div>
+            <div style="font-family:'JetBrains Mono',monospace;font-size:0.76rem;color:#2dd4bf;background:#0b1120;
+                 border:1px solid #1e293b;padding:9px 11px;border-radius:6px;word-break:break-all;">{sha_preview}</div>
           </div>
         </div>""", unsafe_allow_html=True)
 
@@ -78,12 +74,12 @@ with tab_register:
                 record = em.register_evidence(up_file.name, file_bytes, len(file_bytes))
                 st.success(f"✅ Evidence registered: **{record['evidence_id']}**")
                 st.markdown(f"""
-                <div style="background:#161b22;border:1px solid #3fb950;border-radius:8px;padding:14px;margin-top:8px;">
-                  <div style="color:#3fb950;font-weight:700;margin-bottom:8px;">✓ Evidence Registered Successfully</div>
-                  <div style="font-size:12px;line-height:2;">
-                    <b>Evidence ID:</b> {record['evidence_id']}<br>
+                <div style="background:#111827;border:1px solid #10b981;border-left:4px solid #10b981;border-radius:8px;padding:14px 16px;margin-top:8px;">
+                  <div style="color:#34d399;font-weight:700;margin-bottom:8px;">✓ Evidence Preserved in Immutable Vault</div>
+                  <div style="font-size:0.82rem;line-height:1.9;color:#cbd5e1;">
+                    <b>Evidence ID:</b> <code>{record['evidence_id']}</code><br>
                     <b>Filename:</b>    {record['filename']}<br>
-                    <b>SHA-256:</b>     <span style="font-family:monospace;font-size:10px;">{record['sha256_hash']}</span><br>
+                    <b>SHA-256:</b>     <span style="font-family:'JetBrains Mono',monospace;font-size:0.74rem;color:#2dd4bf;">{record['sha256_hash']}</span><br>
                     <b>Registered:</b>  {str(record['upload_timestamp'])[:19]} UTC<br>
                     <b>File Size:</b>   {record['file_size']:,} bytes
                   </div>
@@ -127,24 +123,37 @@ with tab_registry:
     else:
         st.info("No evidence files registered yet. Register a file in the first tab.")
         st.markdown("""
-        <div style="background:#161b22;border:1px dashed #21262d;border-radius:8px;padding:24px;text-align:center;color:#8b949e;">
-          <div style="font-size:32px;margin-bottom:8px;">📂</div>
-          <div>Upload and register evidence files to build the chain of custody.</div>
+        <div class="st-empty-state" style="min-height:200px;padding:28px;">
+          <div style="font-size:2rem;margin-bottom:8px;">📂</div>
+          <div style="color:#e2e8f0;font-weight:600;">No Evidence Files Registered</div>
+          <div style="font-size:0.8rem;color:#94a3b8;margin-top:4px;">Upload files above or register the synthetic dataset below to start the chain of custody.</div>
         </div>""", unsafe_allow_html=True)
 
-    # Auto-register synthetic data files
+    # Auto-register configured dataset
     st.markdown("---")
-    st.markdown("#### ⚡ Quick Action: Register Synthetic Dataset as Evidence")
-    data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data')
-    if st.button("🔒 Register All Synthetic Data Files", use_container_width=False):
-        for fname in ['synthetic_transactions.csv', 'synthetic_accounts.csv', 'synthetic_complaints.csv']:
-            fpath = os.path.join(data_dir, fname)
-            if os.path.exists(fpath):
-                with open(fpath, 'rb') as f:
-                    fbytes = f.read()
-                rec = em.register_evidence(fname, fbytes, len(fbytes))
-                st.success(f"✓ {fname} → {rec['evidence_id']} | Hash: {rec['sha256_hash'][:24]}…")
-        st.rerun()
+    st.markdown("#### ⚡ Quick Action: Register Active Dataset as Evidence")
+    ds_path = getattr(config, "DEFAULT_DATASET_PATH", "")
+    if ds_path and os.path.exists(ds_path):
+        ds_name = os.path.basename(ds_path)
+        if st.button(f"🔒 Register {ds_name} Hash in Vault", use_container_width=False):
+            with st.spinner(f"Computing SHA-256 of {ds_name}..."):
+                fhash = EvidenceManager.compute_sha256(ds_path)
+                fsize = os.path.getsize(ds_path)
+                import uuid as _uuid
+                ev_id = f"EVD-{_uuid.uuid4().hex[:8].upper()}"
+                rec = {
+                    'evidence_id': ev_id,
+                    'filename': ds_name,
+                    'sha256_hash': fhash,
+                    'upload_timestamp': datetime.utcnow(),
+                    'file_size': fsize,
+                    'processing_status': 'REGISTERED',
+                    'original_path': ds_path,
+                }
+                db.insert_evidence(rec)
+                db.log_investigation('EVIDENCE_REGISTERED', f"File: {ds_name}, Hash: {fhash[:16]}..., ID: {ev_id}")
+                st.success(f"✓ {ds_name} → {ev_id} | SHA-256: `{fhash}`")
+                st.rerun()
 
 # ─── Tab 3: Verify ───
 with tab_verify:
@@ -173,28 +182,27 @@ with tab_verify:
                 result = em.verify_evidence(sel_ev_id, fbytes, stored_hash)
                 if result['verified']:
                     st.markdown(f"""
-                    <div style="background:#0d2b1a;border:2px solid #3fb950;border-radius:8px;padding:20px;text-align:center;">
-                      <div style="font-size:36px;">✅</div>
-                      <div style="color:#3fb950;font-size:20px;font-weight:700;margin-top:8px;">INTEGRITY VERIFIED</div>
-                      <div style="color:#e6edf3;font-size:12px;margin-top:8px;">
-                        File hash matches the registered evidence record.<br>
-                        No tampering detected.
+                    <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.45);border-left:4px solid #10b981;border-radius:10px;padding:22px;text-align:center;">
+                      <div style="font-size:2rem;">✅</div>
+                      <div style="color:#34d399;font-size:1.15rem;font-weight:700;margin-top:6px;">INTEGRITY VERIFIED</div>
+                      <div style="color:#cbd5e1;font-size:0.82rem;margin-top:6px;">
+                        File digest matches the registered evidence record. No tampering detected.
                       </div>
-                      <div style="font-family:monospace;font-size:10px;color:#8b949e;margin-top:12px;">
+                      <div style="font-family:'JetBrains Mono',monospace;font-size:0.72rem;color:#94a3b8;margin-top:10px;background:#0b1120;padding:8px;border-radius:6px;word-break:break-all;">
                         {result['computed_hash']}
                       </div>
                     </div>""", unsafe_allow_html=True)
                 else:
                     st.markdown(f"""
-                    <div style="background:#2b0d0d;border:2px solid #f85149;border-radius:8px;padding:20px;text-align:center;">
-                      <div style="font-size:36px;">❌</div>
-                      <div style="color:#f85149;font-size:20px;font-weight:700;margin-top:8px;">HASH MISMATCH — POSSIBLE TAMPERING</div>
-                      <div style="color:#e6edf3;font-size:12px;margin-top:8px;">
-                        The file hash does NOT match the registered record.
+                    <div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.45);border-left:4px solid #ef4444;border-radius:10px;padding:22px;text-align:center;">
+                      <div style="font-size:2rem;">❌</div>
+                      <div style="color:#f87171;font-size:1.15rem;font-weight:700;margin-top:6px;">HASH MISMATCH — POSSIBLE TAMPERING</div>
+                      <div style="color:#cbd5e1;font-size:0.82rem;margin-top:6px;">
+                        The uploaded file digest does NOT match the registered original.
                       </div>
-                      <div style="margin-top:12px;text-align:left;">
-                        <div style="color:#8b949e;font-size:11px;">Stored:   <span style="font-family:monospace;color:#3fb950;">{result['stored_hash']}</span></div>
-                        <div style="color:#8b949e;font-size:11px;">Computed: <span style="font-family:monospace;color:#f85149;">{result['computed_hash']}</span></div>
+                      <div style="margin-top:12px;text-align:left;background:#0b1120;padding:10px 12px;border-radius:6px;">
+                        <div style="color:#94a3b8;font-size:0.74rem;word-break:break-all;">Stored:   <span style="font-family:'JetBrains Mono',monospace;color:#34d399;">{result['stored_hash']}</span></div>
+                        <div style="color:#94a3b8;font-size:0.74rem;margin-top:4px;word-break:break-all;">Computed: <span style="font-family:'JetBrains Mono',monospace;color:#f87171;">{result['computed_hash']}</span></div>
                       </div>
                     </div>""", unsafe_allow_html=True)
 
